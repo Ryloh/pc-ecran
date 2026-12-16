@@ -1,0 +1,73 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0e1013">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https://gist.githubusercontent.com https://*.trycloudflare.com; img-src 'self' data:; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<title>Écran PC</title>
+<style>
+:root{--bg:#0e1013;--card:#171a1f;--txt:#e8eaed;--mut:#8b919a;--ok:#4ade80;--bad:#ff6b6b}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--txt);font-family:system-ui,-apple-system,Segoe UI,sans-serif}
+body{display:flex;align-items:center;justify-content:center;padding:24px;text-align:center}
+.box{max-width:320px}
+.ring{width:56px;height:56px;margin:0 auto 18px;border:4px solid #2a2f37;border-top-color:var(--ok);border-radius:50%;animation:s 1s linear infinite}
+.ring.stop{animation:none;border-top-color:var(--bad)}
+@keyframes s{to{transform:rotate(360deg)}}
+h1{font-size:19px;margin:0 0 8px}
+p{color:var(--mut);font-size:14px;line-height:1.5;margin:0 0 6px}
+button{margin-top:18px;border:0;border-radius:12px;padding:12px 18px;font-size:14px;background:var(--card);color:var(--mut)}
+</style></head><body>
+<div class="box">
+  <div class="ring" id="ring"></div>
+  <h1 id="t">Recherche du PC...</h1>
+  <p id="s"></p>
+  <button id="forget" hidden>Oublier ce téléphone</button>
+</div>
+<script>
+(function(){
+  var KEY='sv1', RAW='https://gist.githubusercontent.com/Ryloh/';
+  var t=document.getElementById('t'), s=document.getElementById('s'), ring=document.getElementById('ring'), forget=document.getElementById('forget');
+  function say(a,b,bad){ t.textContent=a; s.textContent=b||''; ring.className=bad?'ring stop':'ring'; }
+  function load(){ try{ return JSON.parse(localStorage.getItem(KEY)||'null'); }catch(e){ return null; } }
+
+  // Premiere ouverture : le lien d'installation contient l'identifiant et le code dans la partie # (jamais envoyee au reseau).
+  if(location.hash.length>1){
+    var p=new URLSearchParams(location.hash.slice(1)), g=p.get('g'), k=p.get('k');
+    if(g&&k){ try{ localStorage.setItem(KEY,JSON.stringify({g:g,k:k})); }catch(e){} }
+    history.replaceState(null,'',location.pathname);
+  }
+  forget.onclick=function(){ try{ localStorage.removeItem(KEY); }catch(e){} location.replace(location.pathname); };
+  var cfg=load();
+  if(!cfg||!/^[0-9a-f]{20,40}$/.test(cfg.g||'')||!cfg.k){ say('Téléphone non configuré','Ouvrez le lien d’installation qui vous a été donné, une seule fois.',true); return; }
+  forget.hidden=false;
+
+  function probe(host){ // le PC repond-il ? (reponse opaque suffisante : on ne lit rien)
+    return new Promise(function(res){
+      var c=new AbortController(), to=setTimeout(function(){c.abort();},6000);
+      fetch('https://'+host+'/health',{mode:'no-cors',cache:'no-store',signal:c.signal}).then(function(){clearTimeout(to);res(true);}).catch(function(){clearTimeout(to);res(false);});
+    });
+  }
+  var tries=0, started=Date.now();
+  function again(){ tries++; setTimeout(tick,Math.min(12000,2500+tries*800)); }
+  function tick(){
+    fetch(RAW+cfg.g+'/raw/host.json?cb='+Date.now(),{cache:'no-store'}).then(function(r){
+      if(!r.ok) throw new Error('gist '+r.status);
+      return r.json();
+    }).then(function(j){
+      var host=j&&j.host;
+      if(!/^[a-z0-9-]+\.trycloudflare\.com$/.test(host||'')){ say('Le PC démarre...','En attente de son adresse.'); return again(); }
+      say('Connexion au PC...','');
+      return probe(host).then(function(ok){
+        if(ok){ say('Ouverture...',''); location.replace('https://'+host+'/#k='+encodeURIComponent(cfg.k)); return; }
+        var mins=Math.floor((Date.now()-started)/60000);
+        say('Le PC ne répond pas','Il démarre peut-être, ou il est éteint ou en veille. Nouvel essai automatique'+(mins?' ('+mins+' min)':'')+'.',mins>=2);
+        again();
+      });
+    }).catch(function(){ say('Connexion impossible','Vérifiez la connexion internet du téléphone. Nouvel essai automatique.',true); again(); });
+  }
+  tick();
+  if('serviceWorker' in navigator){ navigator.serviceWorker.register('sw.js').catch(function(){}); }
+})();
+</script></body></html>
