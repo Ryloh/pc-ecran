@@ -11,61 +11,154 @@
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--txt);font-family:system-ui,-apple-system,Segoe UI,sans-serif}
 body{display:flex;align-items:center;justify-content:center;padding:24px;text-align:center}
-.box{max-width:320px}
+.box{max-width:320px;width:100%}
 .ring{width:56px;height:56px;margin:0 auto 18px;border:4px solid #2a2f37;border-top-color:var(--ok);border-radius:50%;animation:s 1s linear infinite}
 .ring.stop{animation:none;border-top-color:var(--bad)}
+.ring.fp{animation:none;border-color:var(--ok);background:radial-gradient(circle,#4ade8033,transparent 70%)}
 @keyframes s{to{transform:rotate(360deg)}}
 h1{font-size:19px;margin:0 0 8px}
 p{color:var(--mut);font-size:14px;line-height:1.5;margin:0 0 6px}
-button{margin-top:18px;border:0;border-radius:12px;padding:12px 18px;font-size:14px;background:var(--card);color:var(--mut)}
+button{margin-top:16px;width:100%;border:0;border-radius:12px;padding:14px;font-size:16px;font-weight:700;background:var(--ok);color:#04210f}
+button.sec{background:var(--card);color:var(--mut);font-weight:400;font-size:13px;padding:10px}
+button[hidden]{display:none}
 </style></head><body>
 <div class="box">
   <div class="ring" id="ring"></div>
   <h1 id="t">Recherche du PC...</h1>
   <p id="s"></p>
-  <button id="forget" hidden>Oublier ce téléphone</button>
+  <button id="go" hidden></button>
+  <button id="forget" class="sec" hidden>Oublier ce téléphone</button>
 </div>
 <script>
 (function(){
-  var KEY='sv1', RAW='https://gist.githubusercontent.com/Ryloh/';
-  var t=document.getElementById('t'), s=document.getElementById('s'), ring=document.getElementById('ring'), forget=document.getElementById('forget');
-  function say(a,b,bad){ t.textContent=a; s.textContent=b||''; ring.className=bad?'ring stop':'ring'; }
-  function load(){ try{ return JSON.parse(localStorage.getItem(KEY)||'null'); }catch(e){ return null; } }
+  var RAW='https://gist.githubusercontent.com/Ryloh/', RP='ryloh.github.io';
+  var t=document.getElementById('t'), s=document.getElementById('s'), ring=document.getElementById('ring'), go=document.getElementById('go'), forget=document.getElementById('forget');
+  function say(a,b,kind){ t.textContent=a; s.textContent=b||''; ring.className='ring'+(kind?' '+kind:''); }
+  function ls(k){ try{ return JSON.parse(localStorage.getItem(k)||'null'); }catch(e){ return null; } }
+  function lsSet(k,v){ try{ localStorage.setItem(k,JSON.stringify(v)); }catch(e){} }
+  function lsDel(k){ try{ localStorage.removeItem(k); }catch(e){} }
 
-  // Premiere ouverture : le lien d'installation contient l'identifiant et le code dans la partie # (jamais envoyee au reseau).
-  if(location.hash.length>1){
-    var p=new URLSearchParams(location.hash.slice(1)), g=p.get('g'), k=p.get('k');
-    if(g&&k){ try{ localStorage.setItem(KEY,JSON.stringify({g:g,k:k})); }catch(e){} }
-    history.replaceState(null,'',location.pathname);
+  // ---- outils ----
+  var B={ enc:function(buf){ var b=new Uint8Array(buf), r=''; for(var i=0;i<b.length;i++)r+=String.fromCharCode(b[i]); return btoa(r).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,''); },
+          dec:function(x){ x=x.replace(/-/g,'+').replace(/_/g,'/'); while(x.length%4)x+='='; var bin=atob(x), u=new Uint8Array(bin.length); for(var i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i); return u.buffer; } };
+  function idb(){ return new Promise(function(res,rej){ var r=indexedDB.open('sv',1); r.onupgradeneeded=function(){ r.result.createObjectStore('k'); }; r.onsuccess=function(){res(r.result);}; r.onerror=function(){rej(r.error);}; }); }
+  function idbGet(db,k){ return new Promise(function(res,rej){ var q=db.transaction('k').objectStore('k').get(k); q.onsuccess=function(){res(q.result);}; q.onerror=function(){rej(q.error);}; }); }
+  function idbPut(db,k,v){ return new Promise(function(res,rej){ var q=db.transaction('k','readwrite').objectStore('k').put(v,k); q.onsuccess=function(){res();}; q.onerror=function(){rej(q.error);}; }); }
+  function idbClear(){ return idb().then(function(db){ return new Promise(function(res){ var q=db.transaction('k','readwrite').objectStore('k').clear(); q.onsuccess=q.onerror=function(){res();}; }); }).catch(function(){}); }
+  // cle d'appareil : paire ECDSA dont la partie privee est NON EXPORTABLE (elle ne peut pas quitter ce telephone)
+  function deviceKey(create){
+    return idb().then(function(db){ return idbGet(db,'device').then(function(rec){
+      if(rec||!create) return rec||null;
+      return crypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},false,['sign','verify']).then(function(kp){
+        return crypto.subtle.exportKey('jwk',kp.publicKey).then(function(pub){
+          var r={priv:kp.privateKey,pub:{kty:pub.kty,crv:pub.crv,x:pub.x,y:pub.y}}; return idbPut(db,'device',r).then(function(){return r;});
+        });
+      });
+    }); });
   }
-  forget.onclick=function(){ try{ localStorage.removeItem(KEY); }catch(e){} location.replace(location.pathname); };
-  var cfg=load();
-  if(!cfg||!/^[0-9a-f]{20,40}$/.test(cfg.g||'')||!cfg.k){ say('Téléphone non configuré','Ouvrez le lien d’installation qui vous a été donné, une seule fois.',true); return; }
-  forget.hidden=false;
-
-  function probe(host){ // le PC repond-il ? (reponse opaque suffisante : on ne lit rien)
+  function post(host,path,body){
+    return fetch('https://'+host+path,{method:'POST',mode:'cors',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  }
+  function probe(host){
     return new Promise(function(res){
       var c=new AbortController(), to=setTimeout(function(){c.abort();},6000);
       fetch('https://'+host+'/health',{mode:'no-cors',cache:'no-store',signal:c.signal}).then(function(){clearTimeout(to);res(true);}).catch(function(){clearTimeout(to);res(false);});
     });
   }
-  var tries=0, started=Date.now();
+  function getHost(g){
+    return fetch(RAW+g+'/raw/host.json?cb='+Date.now(),{cache:'no-store'}).then(function(r){ if(!r.ok) throw new Error('gist'); return r.json(); })
+      .then(function(j){ return /^[a-z0-9-]+\.trycloudflare\.com$/.test((j&&j.host)||'')?j.host:null; });
+  }
+
+  // Lien d'installation : #g=<gist>&k=<code>. Le code ne sert qu'a l'appairage puis est supprime du telephone.
+  if(location.hash.length>1){
+    var p=new URLSearchParams(location.hash.slice(1)), g0=p.get('g'), k0=p.get('k');
+    if(g0&&k0) lsSet('sv1',{g:g0,k:k0});
+    history.replaceState(null,'',location.pathname);
+  }
+  forget.onclick=function(){ lsDel('sv1'); lsDel('sv2'); idbClear().then(function(){ location.replace(location.pathname); }); };
+
+  var paired=ls('sv2'), boot=ls('sv1');
+  var gid=(paired&&paired.g)||(boot&&boot.g);
+  if(!gid||!/^[0-9a-f]{20,40}$/.test(gid)){ say('Téléphone non configuré','Ouvrez le lien d’installation qui vous a été donné, une seule fois.','stop'); return; }
+  forget.hidden=false;
+  if(!window.PublicKeyCredential||!window.crypto||!crypto.subtle){ say('Navigateur non compatible','Ouvrez cette page dans Chrome sur votre téléphone.','stop'); return; }
+
+  var tries=0, started=Date.now(), busy=false;
   function again(){ tries++; setTimeout(tick,Math.min(12000,2500+tries*800)); }
-  function tick(){
-    fetch(RAW+cfg.g+'/raw/host.json?cb='+Date.now(),{cache:'no-store'}).then(function(r){
-      if(!r.ok) throw new Error('gist '+r.status);
+
+  function fail(msg){ busy=false; say('Connexion refusée',msg,'stop'); go.hidden=false; go.textContent='Réessayer'; go.onclick=function(){ go.hidden=true; tick(); }; }
+
+  // ---- connexion par empreinte ----
+  function signIn(host){
+    busy=true; say('Posez votre doigt','Vérification de l’empreinte...','fp');
+    return deviceKey(false).then(function(dev){
+      if(!dev) throw new Error('nodev');
+      return post(host,'/auth/challenge',{}).then(function(r){
+        if(r.status===404) throw new Error('nopair'); if(!r.ok) throw new Error('chal'+r.status); return r.json();
+      }).then(function(c){
+        return navigator.credentials.get({publicKey:{challenge:B.dec(c.challenge),rpId:RP,allowCredentials:c.allow.map(function(id){return {type:'public-key',id:B.dec(id)};}),userVerification:'required',timeout:60000}}).then(function(a){
+          return crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},dev.priv,new TextEncoder().encode('sv1|'+c.challenge+'|'+host)).then(function(sig){
+            return post(host,'/auth/verify',{cid:c.cid,host:host,deviceSig:B.enc(sig),credential:{id:a.id,rawId:B.enc(a.rawId),type:a.type,
+              response:{clientDataJSON:B.enc(a.response.clientDataJSON),authenticatorData:B.enc(a.response.authenticatorData),signature:B.enc(a.response.signature)}}});
+          });
+        });
+      });
+    }).then(function(r){
+      if(!r.ok) throw new Error('verify'+r.status);
       return r.json();
-    }).then(function(j){
-      var host=j&&j.host;
-      if(!/^[a-z0-9-]+\.trycloudflare\.com$/.test(host||'')){ say('Le PC démarre...','En attente de son adresse.'); return again(); }
+    }).then(function(j){ say('Ouverture...',''); location.replace('https://'+host+'/#t='+encodeURIComponent(j.ticket)); })
+    .catch(function(e){
+      var m=String(e&&e.message||e), n=e&&e.name;
+      if(m==='nodev') return fail('La clé de cet appareil est absente (données du navigateur effacées ?). Il faut ré-appairer ce téléphone depuis le PC.');
+      if(m==='nopair') return fail('Aucun téléphone n’est appairé côté PC. Il faut ré-appairer.');
+      if(n==='NotAllowedError') return fail('Empreinte annulée ou non reconnue.');
+      if(/^verify401/.test(m)) return fail('Le PC a refusé cette connexion.');
+      if(/^verify429|^chal429/.test(m)) return fail('Trop de tentatives. Patientez quelques minutes.');
+      fail('Erreur : '+m);
+    });
+  }
+
+  // ---- appairage (une seule fois, fenetre ouverte depuis le PC) ----
+  function pairNow(host){
+    busy=true; say('Appairage...','Créez la clé avec votre empreinte.','fp');
+    post(host,'/pair/options',{k:boot.k}).then(function(r){
+      if(r.status===403) throw new Error('closed'); if(r.status===401) throw new Error('code'); if(!r.ok) throw new Error('opt'+r.status); return r.json();
+    }).then(function(o){
+      var pk=o.publicKey;
+      return navigator.credentials.create({publicKey:{challenge:B.dec(pk.challenge),rp:pk.rp,user:{id:B.dec(pk.user.id),name:pk.user.name,displayName:pk.user.displayName},
+        pubKeyCredParams:pk.pubKeyCredParams,authenticatorSelection:pk.authenticatorSelection,attestation:'none',timeout:pk.timeout,
+        excludeCredentials:(pk.excludeCredentials||[]).map(function(c){return {type:'public-key',id:B.dec(c.id)};})}}).then(function(cred){
+        return deviceKey(true).then(function(dev){
+          return post(host,'/pair/verify',{pid:o.pid,device:dev.pub,credential:{id:cred.id,rawId:B.enc(cred.rawId),type:cred.type,
+            response:{clientDataJSON:B.enc(cred.response.clientDataJSON),attestationObject:B.enc(cred.response.attestationObject)}}}).then(function(v){
+            if(v.status!==204) throw new Error('verify'+v.status);
+            lsSet('sv2',{g:gid,cid:cred.id}); lsDel('sv1'); boot=null; paired=ls('sv2');
+            say('Téléphone appairé','Le code secret a été effacé de ce téléphone. Connexion...','fp'); busy=false; setTimeout(tick,800);
+          });
+        });
+      });
+    }).catch(function(e){
+      busy=false; var m=String(e&&e.message||e);
+      var msg = m==='closed' ? 'La fenêtre d’appairage n’est pas ouverte sur le PC. Demandez-la à Claude, puis réessayez.'
+              : m==='code' ? 'Le code secret enregistré est incorrect.' : (e&&e.name==='NotAllowedError') ? 'Empreinte annulée.' : 'Échec de l’appairage ('+m+').';
+      say('Appairage impossible',msg,'stop'); go.hidden=false; go.textContent='Réessayer l’appairage'; go.onclick=function(){ go.hidden=true; pairNow(host); };
+    });
+  }
+
+  function tick(){
+    if(busy) return;
+    getHost(gid).then(function(host){
+      if(!host){ say('Le PC démarre...','En attente de son adresse.'); return again(); }
       say('Connexion au PC...','');
       return probe(host).then(function(ok){
-        if(ok){ say('Ouverture...',''); location.replace('https://'+host+'/#k='+encodeURIComponent(cfg.k)); return; }
-        var mins=Math.floor((Date.now()-started)/60000);
-        say('Le PC ne répond pas','Il démarre peut-être, ou il est éteint ou en veille. Nouvel essai automatique'+(mins?' ('+mins+' min)':'')+'.',mins>=2);
-        again();
+        if(!ok){ var mins=Math.floor((Date.now()-started)/60000); say('Le PC ne répond pas','Il démarre peut-être, ou il est éteint ou en veille. Nouvel essai automatique'+(mins?' ('+mins+' min)':'')+'.',mins>=2?'stop':''); return again(); }
+        if(paired){ signIn(host); return; }
+        // pas encore appaire : on propose l'appairage explicitement
+        say('Appairer ce téléphone','Le PC doit avoir ouvert la fenêtre d’appairage. Votre empreinte créera une clé réservée à ce téléphone.');
+        go.hidden=false; go.textContent='Appairer avec mon empreinte'; go.onclick=function(){ go.hidden=true; pairNow(host); };
       });
-    }).catch(function(){ say('Connexion impossible','Vérifiez la connexion internet du téléphone. Nouvel essai automatique.',true); again(); });
+    }).catch(function(){ say('Connexion impossible','Vérifiez la connexion internet du téléphone. Nouvel essai automatique.','stop'); again(); });
   }
   tick();
   if('serviceWorker' in navigator){ navigator.serviceWorker.register('sw.js').catch(function(){}); }
