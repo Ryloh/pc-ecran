@@ -139,7 +139,7 @@ button[hidden]{display:none}
     }).then(function(o){
       var pk=o.publicKey;
       return navigator.credentials.create({publicKey:{challenge:B.dec(pk.challenge),rp:pk.rp,user:{id:B.dec(pk.user.id),name:pk.user.name,displayName:pk.user.displayName},
-        pubKeyCredParams:pk.pubKeyCredParams,authenticatorSelection:pk.authenticatorSelection,attestation:'none',timeout:pk.timeout,
+        pubKeyCredParams:pk.pubKeyCredParams,authenticatorSelection:pk.authenticatorSelection,attestation:'none',timeout:pk.timeout,hints:['client-device'],
         excludeCredentials:(pk.excludeCredentials||[]).map(function(c){return {type:'public-key',id:B.dec(c.id)};})}}).then(function(cred){
         return deviceKey(true).then(function(dev){
           return post(host,'/pair/verify',{pid:o.pid,device:dev.pub,credential:{id:cred.id,rawId:B.enc(cred.rawId),type:cred.type,
