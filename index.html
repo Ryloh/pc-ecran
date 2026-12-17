@@ -77,6 +77,18 @@ button[hidden]{display:none}
     history.replaceState(null,'',location.pathname);
   }
   forget.onclick=function(){ lsDel('sv1'); lsDel('sv2'); idbClear().then(function(){ location.replace(location.pathname); }); };
+  if('serviceWorker' in navigator){ navigator.serviceWorker.register('sw.js').catch(function(){}); }
+
+  // Mode installation (?installer) : AUCUNE redirection, pour que Chrome installe bien CETTE page (et pas l'adresse du tunnel).
+  var standalone=(window.matchMedia&&matchMedia('(display-mode: standalone)').matches)||navigator.standalone;
+  if(/(^|[?&])installer(=|&|$)/.test(location.search)&&!standalone){
+    var deferred=null;
+    say('Installer l’application','Touchez le bouton, puis ouvrez la nouvelle icône « Écran PC » sur votre écran d’accueil.');
+    window.addEventListener('beforeinstallprompt',function(e){ e.preventDefault(); deferred=e; go.hidden=false; go.textContent='Installer l’application'; go.onclick=function(){ deferred.prompt(); }; });
+    window.addEventListener('appinstalled',function(){ go.hidden=true; say('Application installée','Ouvrez maintenant l’icône « Écran PC » sur votre écran d’accueil (pas cette page).'); });
+    setTimeout(function(){ if(!deferred) s.textContent='Si aucun bouton n’apparaît : menu de Chrome (les trois points), puis « Installer l’application » ou « Ajouter à l’écran d’accueil ».'; },4000);
+    return;
+  }
 
   var paired=ls('sv2'), boot=ls('sv1');
   var gid=(paired&&paired.g)||(boot&&boot.g);
@@ -161,6 +173,5 @@ button[hidden]{display:none}
     }).catch(function(){ say('Connexion impossible','Vérifiez la connexion internet du téléphone. Nouvel essai automatique.','stop'); again(); });
   }
   tick();
-  if('serviceWorker' in navigator){ navigator.serviceWorker.register('sw.js').catch(function(){}); }
 })();
 </script></body></html>
